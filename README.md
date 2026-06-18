@@ -27,8 +27,18 @@ single-spa friendly):
 - **Light / dark theme** with a toggle (top bar and login screen). The choice is
   persisted to `localStorage` and defaults to the OS `prefers-color-scheme`; an
   inline script in `index.html` applies it before first paint to avoid a flash.
-- Auth0 login via Authorization Code + PKCE, with the access token attached
-  as a `Bearer` header on every API call.
+- **Two ways to sign in**, both yielding a `Bearer` token attached to every API call:
+  - **Username / password** (`POST /api/v1/auth/login`) and **registration**
+    (`POST /api/v1/auth/register`). The access + refresh tokens are kept in
+    `sessionStorage` (tab-scoped). The access token is short-lived (~15 min), so
+    when it expires the `httpClient` **silently refreshes** it via
+    `POST /api/v1/auth/refresh` (rotating both tokens — a sliding session up to
+    the 7-day refresh-token lifetime). Only if a refresh fails is the session
+    cleared and the user returned to the login screen.
+  - **Auth0** via Authorization Code + PKCE.
+  - The `httpClient` interceptor is provider-agnostic: it attaches a stored JWT
+    (refreshing it on demand) if present, otherwise falls back to the Auth0
+    token — so a JWT-only setup never needs Auth0 configured.
 - Customer ID is resolved from `GET /api/v1/auth/me` after login (a valid GUID
   `userId` is used directly; an Auth0 user id is mapped to a stable UUID v5).
 
@@ -37,11 +47,13 @@ single-spa friendly):
 ```
 src/
 ├── api/
-│   ├── auth.ts                # GET /api/v1/auth/me
+│   ├── auth.ts                # /auth/me, /auth/login, /auth/register
 │   ├── health.ts             # GET /health/live (anonymous)
-│   ├── httpClient.ts         # Axios instance; attaches Auth0 access token
+│   ├── httpClient.ts         # Axios instance; attaches JWT or Auth0 token
 │   └── reservations.ts       # Typed wrappers for the reservation endpoints
-├── auth/                      # Auth0 SPA client (PKCE) + useAuth composable
+├── auth/                      # auth0-client (PKCE), jwtSession (token store),
+│                              #   jwtRefresh (silent refresh), authEvents,
+│                              #   useAuth composable (Auth0 + username/password)
 ├── composables/
 │   ├── useReservations.ts     # List/create/confirm/cancel state + API calls
 │   ├── useHealth.ts           # Polls API liveness for the status indicator
@@ -54,6 +66,8 @@ src/
 │   ├── layout/
 │   │   ├── AppSidebar.vue     # Nav, status filters, account, health
 │   │   └── AppTopbar.vue      # Page title + actions
+│   ├── auth/
+│   │   └── CredentialsForm.vue           # Email/password sign-in + register
 │   ├── reservations/
 │   │   ├── ReservationCard.vue           # Reused in list + dashboard
 │   │   ├── CreateReservationDialog.vue
@@ -203,8 +217,15 @@ Vitest + `@vue/test-utils` cover:
 - `src/composables/__tests__/useReservations.spec.ts` - fetch/create/confirm/cancel
   state transitions and error handling, with the API module mocked
 - `src/auth/__tests__/useAuth.spec.ts` - session initialization, redirect
-  callback handling, login/logout, and `/api/v1/auth/me` loading, with the
-  Auth0 client and API module mocked
+  callback handling, login/logout, `/api/v1/auth/me` loading, and the
+  username/password (JWT) sign-in + restore paths, with the Auth0 client and
+  API module mocked
+- `src/auth/__tests__/jwtSession.spec.ts` - JWT session save/read, access-token
+  expiry vs. session/refresh-token retention, and clear
+- `src/auth/__tests__/jwtRefresh.spec.ts` - silent token refresh: rotation,
+  failure handling, and single-flight de-duplication
+- `src/components/__tests__/CredentialsForm.spec.ts` - sign-in vs register
+  fields and the submit payload
 - `src/components/__tests__/ReservationList.spec.ts` - loading/error/empty
   states and confirm/cancel emits per reservation status
 - `src/components/__tests__/ReservationCreateForm.spec.ts` - form validation

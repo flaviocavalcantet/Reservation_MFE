@@ -15,15 +15,20 @@ vi.mock('../auth0-client', () => ({
 }))
 
 const getMe = vi.fn()
+const apiLogin = vi.fn()
+const apiRegister = vi.fn()
 
 vi.mock('../../api/auth', () => ({
   getMe: (...args: unknown[]) => getMe(...args),
+  login: (...args: unknown[]) => apiLogin(...args),
+  register: (...args: unknown[]) => apiRegister(...args),
 }))
 
 describe('useAuth', () => {
   beforeEach(() => {
     vi.resetModules()
     vi.clearAllMocks()
+    sessionStorage.clear()
     mockClient.handleRedirectCallback.mockResolvedValue(undefined)
     mockClient.loginWithRedirect.mockResolvedValue(undefined)
     mockClient.logout.mockResolvedValue(undefined)
@@ -146,5 +151,56 @@ describe('useAuth', () => {
     expect(isAuthenticated.value).toBe(false)
     expect(user.value).toBeNull()
     expect(currentUser.value).toBeNull()
+  })
+
+  it('restores a stored JWT session on init without contacting Auth0', async () => {
+    const { saveSession } = await import('../jwtSession')
+    saveSession({
+      accessToken: 'jwt-token',
+      refreshToken: 'refresh-token',
+      expiresIn: 900,
+      userId: '550e8400-e29b-41d4-a716-446655440000',
+      email: 'jwt@example.com',
+      roles: ['User'],
+    })
+
+    const { useAuth } = await import('../useAuth')
+    const { isAuthenticated, provider, currentUser, initAuth } = useAuth()
+
+    await initAuth()
+
+    expect(isAuthenticated.value).toBe(true)
+    expect(provider.value).toBe('jwt')
+    expect(currentUser.value).toMatchObject({
+      userId: '550e8400-e29b-41d4-a716-446655440000',
+      email: 'jwt@example.com',
+      roles: ['User'],
+    })
+    expect(mockClient.isAuthenticated).not.toHaveBeenCalled()
+  })
+
+  it('signs in with username/password and persists the session', async () => {
+    apiLogin.mockResolvedValue({
+      accessToken: 'jwt-token',
+      refreshToken: 'refresh-token',
+      expiresIn: 900,
+      userId: '550e8400-e29b-41d4-a716-446655440000',
+      email: 'jwt@example.com',
+      roles: ['User'],
+    })
+
+    const { useAuth } = await import('../useAuth')
+    const { isAuthenticated, provider, currentUser, loginWithPassword } = useAuth()
+
+    await loginWithPassword({ email: 'jwt@example.com', password: 'secret1' })
+
+    expect(apiLogin).toHaveBeenCalledWith({ email: 'jwt@example.com', password: 'secret1' })
+    expect(isAuthenticated.value).toBe(true)
+    expect(provider.value).toBe('jwt')
+    expect(currentUser.value?.userId).toBe('550e8400-e29b-41d4-a716-446655440000')
+
+    const { getValidAccessToken, getRefreshToken } = await import('../jwtSession')
+    expect(getValidAccessToken()).toBe('jwt-token')
+    expect(getRefreshToken()).toBe('refresh-token')
   })
 })
