@@ -8,38 +8,81 @@ single-spa root config.
 
 ## Features
 
-- List a customer's reservations (`GET /api/v1/reservations?customerId=`)
-- Create a reservation (`POST /api/v1/reservations`)
-- Confirm a reservation (`POST /api/v1/reservations/{id}/confirm`)
-- Cancel a reservation (`POST /api/v1/reservations/{id}/cancel`)
-- Auth0 login via Authorization Code + PKCE, with the access token attached
-  as a `Bearer` header on every API call
-- Customer ID field is pre-filled from `GET /api/v1/auth/me` when the
-  authenticated user's `userId` is a valid GUID (still editable manually)
+A responsive **app shell** (sidebar + top bar) built on a small reusable UI
+toolkit, with two views switched via local state (no router, to stay
+single-spa friendly):
+
+- **Dashboard** — KPI cards (total / pending / confirmed / cancelled) and an
+  upcoming-stays panel, all derived from the reservation list.
+- **Reservations** — searchable, sortable, status-filterable list with:
+  - List a customer's reservations (`GET /api/v1/reservations?customerId=`)
+  - Create a reservation in a dialog (`POST /api/v1/reservations`)
+  - Confirm via a confirmation dialog (`POST /api/v1/reservations/{id}/confirm`)
+  - Cancel via a dialog that captures an optional **reason**
+    (`POST /api/v1/reservations/{id}/cancel`)
+- **Sidebar** — primary navigation, live status filters with counts, the
+  signed-in account block, and an **API health indicator** polling
+  `GET /health/live`.
+- **Toast notifications** for operation success/failure.
+- **Light / dark theme** with a toggle (top bar and login screen). The choice is
+  persisted to `localStorage` and defaults to the OS `prefers-color-scheme`; an
+  inline script in `index.html` applies it before first paint to avoid a flash.
+- **Two ways to sign in**, both yielding a `Bearer` token attached to every API call:
+  - **Username / password** (`POST /api/v1/auth/login`) and **registration**
+    (`POST /api/v1/auth/register`). The access + refresh tokens are kept in
+    `sessionStorage` (tab-scoped). The access token is short-lived (~15 min), so
+    when it expires the `httpClient` **silently refreshes** it via
+    `POST /api/v1/auth/refresh` (rotating both tokens — a sliding session up to
+    the 7-day refresh-token lifetime). Only if a refresh fails is the session
+    cleared and the user returned to the login screen.
+  - **Auth0** via Authorization Code + PKCE.
+  - The `httpClient` interceptor is provider-agnostic: it attaches a stored JWT
+    (refreshing it on demand) if present, otherwise falls back to the Auth0
+    token — so a JWT-only setup never needs Auth0 configured.
+- Customer ID is resolved from `GET /api/v1/auth/me` after login (a valid GUID
+  `userId` is used directly; an Auth0 user id is mapped to a stable UUID v5).
 
 ## Project structure
 
 ```
 src/
 ├── api/
-│   ├── auth.ts               # GET /api/v1/auth/me
-│   ├── httpClient.ts        # Axios instance; attaches Auth0 access token
-│   └── reservations.ts      # Typed wrappers for the reservation endpoints
-├── auth/
-│   ├── auth0-client.ts       # Shared Auth0 SPA client (PKCE)
-│   └── useAuth.ts             # Composable: login/logout/session state, current user
+│   ├── auth.ts                # /auth/me, /auth/login, /auth/register
+│   ├── health.ts             # GET /health/live (anonymous)
+│   ├── httpClient.ts         # Axios instance; attaches JWT or Auth0 token
+│   └── reservations.ts       # Typed wrappers for the reservation endpoints
+├── auth/                      # auth0-client (PKCE), jwtSession (token store),
+│                              #   jwtRefresh (silent refresh), authEvents,
+│                              #   useAuth composable (Auth0 + username/password)
 ├── composables/
-│   └── useReservations.ts     # List/create/confirm/cancel state + API calls
+│   ├── useReservations.ts     # List/create/confirm/cancel state + API calls
+│   ├── useHealth.ts           # Polls API liveness for the status indicator
+│   └── useToasts.ts           # Shared toast queue
 ├── components/
-│   ├── AuthPanel.vue            # Login/logout button + user info
+│   ├── ui/                    # Reusable design-system primitives
+│   │   ├── AppIcon.vue        #   inline SVG icon set
+│   │   ├── BaseButton.vue · BaseModal.vue · StatusBadge.vue
+│   │   ├── StatCard.vue · EmptyState.vue · ToastHost.vue
+│   ├── layout/
+│   │   ├── AppSidebar.vue     # Nav, status filters, account, health
+│   │   └── AppTopbar.vue      # Page title + actions
+│   ├── auth/
+│   │   └── CredentialsForm.vue           # Email/password sign-in + register
+│   ├── reservations/
+│   │   ├── ReservationCard.vue           # Reused in list + dashboard
+│   │   ├── CreateReservationDialog.vue
+│   │   ├── ConfirmReservationDialog.vue
+│   │   └── CancelReservationDialog.vue   # Captures cancellation reason
 │   ├── ReservationCreateForm.vue
 │   └── ReservationList.vue
-├── types/
-│   ├── auth.ts                  # CurrentUser type (GET /api/v1/auth/me response)
-│   └── reservation.ts          # Shared DTO types matching the API contracts
-├── App.vue                      # Root component wiring everything together
-├── single-spa.ts                 # single-spa-vue lifecycle exports (bootstrap/mount/unmount)
-└── main.ts                       # Standalone entry point (calls the lifecycles above)
+├── views/
+│   ├── DashboardView.vue · ReservationsView.vue · LoginView.vue
+├── types/                     # auth · reservation · health · navigation
+├── utils/                     # uuid (v5) · datetime formatting
+├── App.vue                    # Shell: orchestrates auth, views, dialogs, toasts
+├── style.css                  # Design tokens (CSS custom properties) + resets
+├── single-spa.ts              # single-spa-vue lifecycle exports
+└── main.ts                    # Standalone entry point
 ```
 
 ## Single-spa integration
@@ -174,12 +217,27 @@ Vitest + `@vue/test-utils` cover:
 - `src/composables/__tests__/useReservations.spec.ts` - fetch/create/confirm/cancel
   state transitions and error handling, with the API module mocked
 - `src/auth/__tests__/useAuth.spec.ts` - session initialization, redirect
-  callback handling, login/logout, and `/api/v1/auth/me` loading, with the
-  Auth0 client and API module mocked
+  callback handling, login/logout, `/api/v1/auth/me` loading, and the
+  username/password (JWT) sign-in + restore paths, with the Auth0 client and
+  API module mocked
+- `src/auth/__tests__/jwtSession.spec.ts` - JWT session save/read, access-token
+  expiry vs. session/refresh-token retention, and clear
+- `src/auth/__tests__/jwtRefresh.spec.ts` - silent token refresh: rotation,
+  failure handling, and single-flight de-duplication
+- `src/components/__tests__/CredentialsForm.spec.ts` - sign-in vs register
+  fields and the submit payload
 - `src/components/__tests__/ReservationList.spec.ts` - loading/error/empty
   states and confirm/cancel emits per reservation status
 - `src/components/__tests__/ReservationCreateForm.spec.ts` - form validation
   and submit payload shape
+- `src/components/__tests__/ReservationCard.spec.ts` - per-status actions and
+  confirm/cancel emits
+- `src/components/__tests__/StatusBadge.spec.ts` - status label and modifier
+  class mapping
+- `src/views/__tests__/ReservationsView.spec.ts` - status filtering, search and
+  the no-matches state
+- `src/composables/__tests__/useToasts.spec.ts` - queueing, auto-dismiss and
+  manual dismissal
 - `src/utils/__tests__/uuid.spec.ts` - deterministic UUID v5 derivation used
   for the customer id pre-fill
 

@@ -20,6 +20,24 @@ describe('ReservationCreateForm', () => {
     expect(wrapper.find('button').attributes('disabled')).toBeDefined()
   })
 
+  it('keeps submit disabled until a customer id and both dates are set', async () => {
+    const wrapper = mount(ReservationCreateForm, {
+      props: { customerId: '550e8400-e29b-41d4-a716-446655440000', loading: false, error: null },
+    })
+
+    // Customer id present but no dates yet -> still disabled.
+    expect(wrapper.find('button').attributes('disabled')).toBeDefined()
+
+    const inputs = wrapper.findAll('input')
+    await inputs[0]!.setValue('2026-03-01T10:00')
+    // Only the start date filled -> still disabled.
+    expect(wrapper.find('button').attributes('disabled')).toBeDefined()
+
+    await inputs[1]!.setValue('2026-03-05T10:00')
+    // Both dates filled -> enabled.
+    expect(wrapper.find('button').attributes('disabled')).toBeUndefined()
+  })
+
   it('emits submit with the customer id and ISO date strings on submit', async () => {
     const wrapper = mount(ReservationCreateForm, {
       props: { customerId: '550e8400-e29b-41d4-a716-446655440000', loading: false, error: null },
